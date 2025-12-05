@@ -1,32 +1,98 @@
 import streamlit as st
 import pandas as pd
-import joblib
+
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.impute import SimpleImputer
 
 # -------------------------------------------------------
-# Load trained Random Forest pipeline (rf_clf from Colab)
+# Train Random Forest model from CSV (cached)
 # -------------------------------------------------------
 @st.cache_resource
-def load_model():
-    model = joblib.load("best_model.pkl")
-    return model
+def train_model():
+    # Load data (CSV must be in the same repo)
+    df = pd.read_csv("gym_members_dataset.csv")
 
-model = load_model()
+    # ----- Data cleaning -----
+    df = df.drop(columns=["Member_ID", "Name", "Address", "Phone_Number"])
 
+    df["Join_Date"] = pd.to_datetime(df["Join_Date"])
+    df["Last_Visit_Date"] = pd.to_datetime(df["Last_Visit_Date"])
+
+    df["Days_Since_Last_Visit"] = (pd.Timestamp.today() - df["Last_Visit_Date"]).dt.days
+
+    df = df.drop(columns=["Join_Date", "Last_Visit_Date"])
+
+    df["Churn"] = df["Churn"].map({"Yes": 1, "No": 0})
+
+    # ----- Features / target -----
+    X = df.drop("Churn", axis=1)
+    y = df["Churn"]
+
+    numeric_features = [
+        "Age",
+        "Avg_Workout_Duration_Min",
+        "Avg_Calories_Burned",
+        "Total_Weight_Lifted_kg",
+        "Visits_Per_Month",
+        "Days_Since_Last_Visit",
+    ]
+
+    categorical_features = ["Gender", "Membership_Type", "Favorite_Exercise"]
+
+    # Numeric pipeline: impute, scale
+    numeric_transformer = Pipeline(steps=[
+        ("imputer", SimpleImputer(strategy="median")),
+        ("scaler", StandardScaler())
+    ])
+
+    # Categorical pipeline: impute, one-hot
+    categorical_transformer = Pipeline(steps=[
+        ("imputer", SimpleImputer(strategy="most_frequent")),
+        ("onehot", OneHotEncoder(handle_unknown="ignore"))
+    ])
+
+    preprocessor = ColumnTransformer(
+        transformers=[
+            ("num", numeric_transformer, numeric_features),
+            ("cat", categorical_transformer, categorical_features),
+        ]
+    )
+
+    rf_clf = Pipeline(steps=[
+        ("preprocess", preprocessor),
+        ("model", RandomForestClassifier(
+            n_estimators=200,
+            max_depth=None,
+            random_state=42,
+            class_weight="balanced"
+        )),
+    ])
+
+    # Train on full dataset (you already evaluated in Databricks)
+    rf_clf.fit(X, y)
+
+    return rf_clf
+
+model = train_model()
+
+# -------------------------------------------------------
+# Streamlit UI
+# -------------------------------------------------------
 st.title("🏋️‍♀️ Gym Member Churn Predictor")
+
 st.write(
     """
-This app uses a machine learning model (Random Forest) to predict whether a gym member
-is at risk of **churning** (canceling their membership).
-
-The inputs roughly match the features used during training.
+This app uses a Random Forest model trained on historical gym data
+to estimate whether a member is at risk of **churning** (canceling their membership).
 """
 )
 
 st.subheader("Enter Member Information")
 
-# -------------------------
-# Main predictive features
-# -------------------------
 age = st.number_input("Age", min_value=16, max_value=90, value=30)
 
 visits_per_month = st.slider(
@@ -44,10 +110,6 @@ avg_workout_duration = st.number_input(
     min_value=10, max_value=240, value=60
 )
 
-# -------------------------
-# Additional numeric fields
-# (used in training – we keep them simple)
-# -------------------------
 avg_calories_burned = st.number_input(
     "Average Calories Burned Per Workout",
     min_value=50, max_value=2000, value=400
@@ -58,9 +120,6 @@ total_weight_lifted = st.number_input(
     min_value=0, max_value=50000, value=3000
 )
 
-# -------------------------
-# Categorical features
-# -------------------------
 gender = st.selectbox("Gender", ["Male", "Female", "Other"])
 
 membership_type = st.selectbox(
@@ -73,9 +132,7 @@ favorite_exercise = st.selectbox(
     ["Treadmill", "Squats", "Deadlift", "Pull-ups", "Bench Press", "Cycling"]
 )
 
-# -------------------------
-# Build input row (must match training column names)
-# -------------------------
+# Build input row
 input_dict = {
     "Age": [age],
     "Avg_Workout_Duration_Min": [avg_workout_duration],
@@ -93,11 +150,8 @@ input_df = pd.DataFrame(input_dict)
 st.write("### Model Input Preview")
 st.dataframe(input_df)
 
-# -------------------------
-# Prediction
-# -------------------------
 if st.button("Predict Churn Risk"):
-    proba = model.predict_proba(input_df)[0, 1]  # probability of churn = 1
+    proba = model.predict_proba(input_df)[0, 1]
     pred = model.predict(input_df)[0]
 
     st.write("---")
@@ -113,5 +167,5 @@ if st.button("Predict Churn Risk"):
         st.success("🟢 Low Risk: This member is unlikely to churn in the near term.")
 
     st.caption(
-        "Note: This prediction is based on historical patterns in the training data and should support, not replace, human judgment."
+        "Note: This prediction is based on historical data patterns and should support, not replace, human judgment."
     )
